@@ -1,9 +1,12 @@
 from datasette.utils.asgi import Response
 from datasette.utils import baseconv
 from urllib.parse import parse_qsl
-from .utils import load_orgs_and_teams
+from .utils import github_api_headers, load_orgs_and_teams
 import httpx
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 
 DEPRECATED_KEYS = ("allow_users", "allow_orgs", "allow_teams")
 DEFAULT_LOGIN_MAX_AGE = 30 * 24 * 60 * 60
@@ -71,23 +74,40 @@ async def github_auth_callback(datasette, request, scope, receive, send):
 
     # Use access_token to verify user
     profile_url = "https://api.{}/user".format(config["host"])
+    async with httpx.AsyncClient() as client:
+        profile_response = await client.get(
+            profile_url, headers=github_api_headers(access_token)
+        )
     try:
-        async with httpx.AsyncClient() as client:
-            profile = (
-                await client.get(
-                    profile_url,
-                    headers={"Authorization": "token {}".format(access_token)},
-                )
-            ).json()
+        profile = profile_response.json()
     except ValueError:
-        return await response_error(datasette, "Could not load GitHub profile")
+        profile = None
+    if (
+        profile_response.status_code != 200
+        or not isinstance(profile, dict)
+        or "id" not in profile
+    ):
+        message = profile.get("message") if isinstance(profile, dict) else None
+        logger.error(
+            "datasette-auth-github: GET %s returned HTTP %s: %s",
+            profile_url,
+            profile_response.status_code,
+            profile_response.text[:1000],
+        )
+        return await response_error(
+            datasette,
+            "Could not load GitHub profile (HTTP {}){}".format(
+                profile_response.status_code,
+                ": {}".format(message) if message else "",
+            ),
+        )
     actor = {
         "id": "github:{}".format(profile["id"]),
         "display": profile["login"],
         "gh_id": str(profile["id"]),
-        "gh_name": profile["name"],
+        "gh_name": profile.get("name"),
         "gh_login": profile["login"],
-        "gh_email": profile["email"],
+        "gh_email": profile.get("email"),
     }
     extras = await load_orgs_and_teams(config, profile, access_token)
     actor.update(extras)

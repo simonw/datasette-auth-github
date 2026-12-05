@@ -2,6 +2,13 @@ import httpx
 import time
 
 
+def github_api_headers(access_token):
+    return {
+        "Authorization": "Bearer {}".format(access_token),
+        "Accept": "application/vnd.github+json",
+    }
+
+
 async def load_orgs_and_teams(config, profile, access_token):
     store_timestamp = False
     extras = {}
@@ -14,7 +21,7 @@ async def load_orgs_and_teams(config, profile, access_token):
             )
             async with httpx.AsyncClient() as client:
                 response = await client.get(
-                    url, headers={"Authorization": "token {}".format(access_token)}
+                    url, headers=github_api_headers(access_token)
                 )
             if response.status_code == 200 and response.json()["state"] == "active":
                 gh_orgs.append(org)
@@ -32,7 +39,7 @@ async def load_orgs_and_teams(config, profile, access_token):
             async with httpx.AsyncClient() as client:
                 response = await client.get(
                     lookup_url,
-                    headers={"Authorization": "token {}".format(access_token)},
+                    headers=github_api_headers(access_token),
                 )
             if response.status_code == 200:
                 team_id = response.json()["id"]
@@ -45,7 +52,7 @@ async def load_orgs_and_teams(config, profile, access_token):
             async with httpx.AsyncClient() as client:
                 response = await client.get(
                     team_membership_url,
-                    headers={"Authorization": "token {}".format(access_token)},
+                    headers=github_api_headers(access_token),
                 )
             if response.status_code == 200 and response.json()["state"] == "active":
                 gh_teams.append(team)

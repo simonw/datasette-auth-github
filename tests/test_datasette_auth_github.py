@@ -399,3 +399,77 @@ async def test_github_enterprise_host(tmpdir, httpx_mock):
         "gh_email": "enterprise@example.com",
         "gh_orgs": ["enterprise-org"],
     }.items() <= actor.items()
+
+
+async def _ds_for_profile_errors(tmpdir):
+    return datasette_with_config(
+        [],
+        config={
+            "plugins": {
+                "datasette-auth-github": {
+                    "client_id": "x_client_id",
+                    "client_secret": "x_client_secret",
+                }
+            }
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status_code,kwargs,expected_error",
+    [
+        (
+            401,
+            {"json": {"message": "Bad credentials"}},
+            "Could not load GitHub profile (HTTP 401): Bad credentials",
+        ),
+        (
+            403,
+            {"json": {"message": "API rate limit exceeded"}},
+            "Could not load GitHub profile (HTTP 403): API rate limit exceeded",
+        ),
+        (
+            502,
+            {"content": b"<html>Bad gateway</html>"},
+            "Could not load GitHub profile (HTTP 502)",
+        ),
+        (
+            200,
+            {"json": {"unexpected": "shape"}},
+            "Could not load GitHub profile (HTTP 200)",
+        ),
+    ],
+)
+async def test_callback_profile_error(
+    tmpdir, httpx_mock, caplog, status_code, kwargs, expected_error
+):
+    httpx_mock.add_response(
+        url="https://github.com/login/oauth/access_token",
+        method="POST",
+        content=b"access_token=x_access_token",
+    )
+    httpx_mock.add_response(
+        url="https://api.github.com/user", status_code=status_code, **kwargs
+    )
+    ds = await _ds_for_profile_errors(tmpdir)
+    response = await ds.client.get(
+        "/-/github-auth-callback?code=github-code-here", follow_redirects=False
+    )
+    assert response.status_code == 500
+    assert expected_error in response.text
+    assert "ds_actor" not in response.cookies
+    assert "returned HTTP {}".format(status_code) in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_callback_uses_bearer_auth(ds, mocked_github_api, httpx_mock):
+    await ds.client.get(
+        "/-/github-auth-callback?code=github-code-here", follow_redirects=False
+    )
+    api_requests = [
+        r for r in httpx_mock.get_requests() if r.url.host == "api.github.com"
+    ]
+    assert api_requests
+    for request in api_requests:
+        assert request.headers["authorization"] == "Bearer x_access_token"
